@@ -320,3 +320,22 @@ Apache 2.0 — See [LICENSE](LICENSE) for details.
   <a href="https://docs.gostoa.dev">Docs</a> •
   <a href="https://github.com/stoa-platform/stoa">GitHub</a>
 </p>
+
+## AI Usage & Commit Provenance
+
+AI-assisted contributions are welcome when AI involvement is transparent and a
+human verifies the final change. Contributors remain responsible for every
+submitted change, including keeping credentials and private data out of prompts.
+
+Commits declare provenance in a single contiguous trailer block (with no blank
+lines between trailers) at the end of the commit message:
+
+- `AI-Generated-By: <tool>` — when an AI tool produced any submitted content
+  (code, tests, or documentation).
+- `Signed-off-by: <name> <email>` — required Developer Certificate of Origin
+  (DCO) sign-off.
+- `Human-Verified-By: <name>` — added only after the named human has verified
+  the final change (omit while review is pending).
+
+See the [AI and Human Verification Trailers](https://github.com/stoa-platform/stoa/blob/main/CONTRIBUTING.md#ai-and-human-verification-trailers)
+section of the main STOA repository's `CONTRIBUTING.md` for the full policy and rules.
