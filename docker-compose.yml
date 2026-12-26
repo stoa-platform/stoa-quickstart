@@ -18,7 +18,7 @@ services:
   # Database migrations (Alembic) - runs once before the control plane
   # ─────────────────────────────────────────────────────────────────
   control-plane-migrate:
-    image: ghcr.io/stoa-platform/control-plane-api:latest
+    image: ghcr.io/stoa-platform/control-plane-api:1.24.0
     container_name: stoa-control-plane-migrate
     command: ["python", "-m", "alembic", "upgrade", "head"]
     environment:
@@ -35,7 +35,7 @@ services:
   # STOA Control Plane - FastAPI backend
   # ─────────────────────────────────────────────────────────────────
   control-plane:
-    image: ghcr.io/stoa-platform/control-plane-api:latest
+    image: ghcr.io/stoa-platform/control-plane-api:1.24.0
     container_name: stoa-control-plane
     ports:
       - "8080:8000"
@@ -85,6 +85,10 @@ services:
       STOA_REDIS_PORT: "6379"
       STOA_LOG_LEVEL: info
       STOA_QUICKSTART_MODE: "true"
+      # Since control-plane-api 1.24.0 the internal catalog endpoints called by
+      # the gateway require X-Gateway-Key (503 when no key is configured).
+      # Local demo key, shared with STOA_CONTROL_PLANE_API_KEY on stoa-gateway.
+      GATEWAY_API_KEYS: stoa-quickstart-gateway-key
       # CAB-909: Invite System
       STOA_INVITE_EXPIRY_DAYS: "7"
       STOA_INVITE_BASE_URL: http://localhost:8080
@@ -114,7 +118,7 @@ services:
   # STOA Gateway - Rust MCP Gateway (edge-mcp mode)
   # ─────────────────────────────────────────────────────────────────
   stoa-gateway:
-    image: ghcr.io/stoa-platform/stoa-gateway:latest
+    image: ghcr.io/stoa-platform/stoa-gateway:0.9.68
     container_name: stoa-gateway
     ports:
       - "8082:8080"
@@ -122,6 +126,8 @@ services:
       STOA_PORT: "8080"
       STOA_HOST: "0.0.0.0"
       STOA_CONTROL_PLANE_URL: http://control-plane:8000
+      # Sent as X-Gateway-Key to the control plane internal catalog.
+      STOA_CONTROL_PLANE_API_KEY: stoa-quickstart-gateway-key
       STOA_KEYCLOAK_URL: http://keycloak:8080
       STOA_KEYCLOAK_REALM: stoa
       STOA_KEYCLOAK_CLIENT_ID: stoa-mcp-gateway
@@ -136,7 +142,9 @@ services:
       keycloak:
         condition: service_healthy
     healthcheck:
-      test: ["CMD", "curl", "-f", "http://localhost:8080/health"]
+      # stoa-gateway 0.9.68 is distroless (no shell, no curl): use the binary's
+      # own `healthcheck` subcommand, which probes /health on STOA_PORT.
+      test: ["CMD", "/app/stoa-gateway", "healthcheck"]
       interval: 10s
       timeout: 5s
       retries: 5
@@ -147,7 +155,7 @@ services:
   # STOA Portal - React Web UI
   # ─────────────────────────────────────────────────────────────────
   portal:
-    image: ghcr.io/stoa-platform/portal:latest
+    image: ghcr.io/stoa-platform/portal:1.8.0
     container_name: stoa-portal
     ports:
       - "3000:8080"
