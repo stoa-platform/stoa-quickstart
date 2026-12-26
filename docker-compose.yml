@@ -15,10 +15,27 @@ name: stoa-quickstart
 
 services:
   # ─────────────────────────────────────────────────────────────────
+  # Database migrations (Alembic) - runs once before the control plane
+  # ─────────────────────────────────────────────────────────────────
+  control-plane-migrate:
+    image: ghcr.io/stoa-platform/control-plane-api:1.24.0
+    container_name: stoa-control-plane-migrate
+    command: ["python", "-m", "alembic", "upgrade", "head"]
+    environment:
+      DATABASE_URL: postgresql+asyncpg://stoa:stoa-quickstart-secret@postgres:5432/stoa
+    depends_on:
+      postgres:
+        condition: service_healthy
+    # One-shot job: the image healthcheck is meaningless once it has exited.
+    healthcheck:
+      disable: true
+    restart: "no"
+
+  # ─────────────────────────────────────────────────────────────────
   # STOA Control Plane - FastAPI backend
   # ─────────────────────────────────────────────────────────────────
   control-plane:
-    image: ghcr.io/stoa-platform/control-plane-api:latest
+    image: ghcr.io/stoa-platform/control-plane-api:1.24.0
     container_name: stoa-control-plane
     ports:
       - "8080:8000"
@@ -54,6 +71,13 @@ services:
       STOA_DB_USER: stoa
       STOA_DB_PASSWORD: stoa-quickstart-secret
       STOA_KEYCLOAK_URL: http://keycloak:8080
+      # The control plane reads KEYCLOAK_URL (public issuer, as seen by browsers
+      # on localhost:8081) and KEYCLOAK_INTERNAL_URL (JWKS fetch inside the
+      # compose network). Without them it falls back to https://auth.gostoa.dev
+      # and every authenticated call fails with 503.
+      KEYCLOAK_URL: http://localhost:8081
+      KEYCLOAK_INTERNAL_URL: http://keycloak:8080
+      KEYCLOAK_REALM: stoa
       STOA_KEYCLOAK_REALM: stoa
       STOA_KEYCLOAK_ADMIN_USER: admin
       STOA_KEYCLOAK_ADMIN_PASSWORD: admin
@@ -61,6 +85,10 @@ services:
       STOA_REDIS_PORT: "6379"
       STOA_LOG_LEVEL: info
       STOA_QUICKSTART_MODE: "true"
+      # Since control-plane-api 1.24.0 the internal catalog endpoints called by
+      # the gateway require X-Gateway-Key (503 when no key is configured).
+      # Local demo key, shared with STOA_CONTROL_PLANE_API_KEY on stoa-gateway.
+      GATEWAY_API_KEYS: stoa-quickstart-gateway-key
       # CAB-909: Invite System
       STOA_INVITE_EXPIRY_DAYS: "7"
       STOA_INVITE_BASE_URL: http://localhost:8080
@@ -69,6 +97,8 @@ services:
     depends_on:
       postgres:
         condition: service_healthy
+      control-plane-migrate:
+        condition: service_completed_successfully
       keycloak:
         condition: service_healthy
       redis:
@@ -76,7 +106,9 @@ services:
       redpanda:
         condition: service_healthy
     healthcheck:
-      test: ["CMD", "curl", "-f", "http://localhost:8000/health"]
+      # The published image healthcheck uses curl; newer distroless builds have
+      # no shell and no curl, so probe /health with the bundled Python instead.
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/health', timeout=5)"]
       interval: 10s
       timeout: 5s
       retries: 5
@@ -86,7 +118,7 @@ services:
   # STOA Gateway - Rust MCP Gateway (edge-mcp mode)
   # ─────────────────────────────────────────────────────────────────
   stoa-gateway:
-    image: ghcr.io/stoa-platform/stoa-gateway:latest
+    image: ghcr.io/stoa-platform/stoa-gateway:0.9.68
     container_name: stoa-gateway
     ports:
       - "8082:8080"
@@ -94,11 +126,13 @@ services:
       STOA_PORT: "8080"
       STOA_HOST: "0.0.0.0"
       STOA_CONTROL_PLANE_URL: http://control-plane:8000
+      # Sent as X-Gateway-Key to the control plane internal catalog.
+      STOA_CONTROL_PLANE_API_KEY: stoa-quickstart-gateway-key
       STOA_KEYCLOAK_URL: http://keycloak:8080
       STOA_KEYCLOAK_REALM: stoa
       STOA_KEYCLOAK_CLIENT_ID: stoa-mcp-gateway
       STOA_LOG_LEVEL: info
-      STOA_LOG_FORMAT: text
+      STOA_LOG_FORMAT: compact
       STOA_GATEWAY_MODE: edge-mcp
       STOA_AUTO_REGISTER: "false"
       STOA_NATIVE_TOOLS_ENABLED: "true"
@@ -108,7 +142,9 @@ services:
       keycloak:
         condition: service_healthy
     healthcheck:
-      test: ["CMD", "curl", "-f", "http://localhost:8080/health"]
+      # stoa-gateway 0.9.68 is distroless (no shell, no curl): use the binary's
+      # own `healthcheck` subcommand, which probes /health on STOA_PORT.
+      test: ["CMD", "/app/stoa-gateway", "healthcheck"]
       interval: 10s
       timeout: 5s
       retries: 5
@@ -119,15 +155,18 @@ services:
   # STOA Portal - React Web UI
   # ─────────────────────────────────────────────────────────────────
   portal:
-    image: ghcr.io/stoa-platform/portal:latest
+    image: ghcr.io/stoa-platform/portal:1.8.0
     container_name: stoa-portal
     ports:
-      - "3000:3000"
+      - "3000:8080"
     environment:
       VITE_API_URL: http://localhost:8080
       VITE_KEYCLOAK_URL: http://localhost:8081
       VITE_KEYCLOAK_REALM: stoa
       VITE_KEYCLOAK_CLIENT_ID: stoa-portal
+      # nginx proxies /api/ to this backend (default: http://control-plane-api:8000,
+      # a host name that does not exist in this compose network).
+      API_BACKEND_URL: http://control-plane:8000
     depends_on:
       - control-plane
     restart: unless-stopped
