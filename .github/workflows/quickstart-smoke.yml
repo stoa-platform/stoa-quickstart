@@ -1,0 +1,136 @@
+name: Quickstart smoke test (linux/amd64)
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  smoke:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+
+      - name: Check runner architecture and Docker Compose
+        run: |
+          set -euo pipefail
+          arch="$(uname -m)"
+          echo "uname -m: ${arch}"
+          test "${arch}" = "x86_64"
+          docker compose version
+
+      - name: Pull images and check they are linux/amd64
+        run: |
+          set -euo pipefail
+          docker compose pull --ignore-buildable
+          for ref in control-plane-api:1.24.0 stoa-gateway:0.9.68 portal:1.8.0; do
+            image="ghcr.io/stoa-platform/${ref}"
+            arch="$(docker image inspect "${image}" --format '{{.Architecture}}')"
+            echo "${image} Architecture=${arch}"
+            test "${arch}" = "amd64"
+          done
+
+      - name: Start the stack
+        run: docker compose up -d --build
+
+      - name: Wait for migrations and healthy services
+        run: |
+          set -euo pipefail
+          migrate_id="$(docker compose ps -aq control-plane-migrate)"
+          test -n "${migrate_id}"
+          deadline=$((SECONDS + 300))
+          while [ "$(docker inspect "${migrate_id}" --format '{{.State.Status}}')" != "exited" ]; do
+            if [ "${SECONDS}" -ge "${deadline}" ]; then
+              echo "control-plane-migrate did not finish in time"
+              exit 1
+            fi
+            sleep 3
+          done
+          code="$(docker inspect "${migrate_id}" --format '{{.State.ExitCode}}')"
+          echo "control-plane-migrate exit=${code}"
+          test "${code}" = "0"
+
+          services="postgres keycloak control-plane stoa-gateway redis redpanda prometheus grafana loki metrics-simulator"
+          deadline=$((SECONDS + 420))
+          while :; do
+            pending=""
+            for svc in ${services}; do
+              cid="$(docker compose ps -aq "${svc}")"
+              status="missing"
+              if [ -n "${cid}" ]; then
+                status="$(docker inspect "${cid}" --format '{{if .State.Health}}{{.State.Health.Status}}{{else}}{{.State.Status}}{{end}}')"
+              fi
+              if [ "${status}" != "healthy" ]; then
+                pending="${pending} ${svc}=${status}"
+              fi
+            done
+            if [ -z "${pending}" ]; then
+              echo "All required services are healthy"
+              break
+            fi
+            if [ "${SECONDS}" -ge "${deadline}" ]; then
+              echo "Timed out waiting for healthy services:${pending}"
+              exit 1
+            fi
+            sleep 5
+          done
+          docker compose ps -a
+
+      - name: Check HTTP endpoints
+        run: |
+          set -euo pipefail
+          # Host ports published by docker-compose.yml:
+          #   control-plane 8080 -> 8000, stoa-gateway 8082 -> 8080,
+          #   keycloak 8081 -> 8080, portal 3000 -> 8080.
+          expect() {
+            local expected="$1" url="$2"
+            shift 2
+            local code
+            code="$(curl -s -o /tmp/smoke-body.txt -w '%{http_code}' "$@" "${url}")"
+            echo "GET ${url} -> ${code} (expected ${expected})"
+            if [ "${code}" != "${expected}" ]; then
+              head -c 500 /tmp/smoke-body.txt || true
+              echo
+              exit 1
+            fi
+          }
+
+          expect 200 http://localhost:8080/health
+
+          token="$(curl -sf -X POST http://localhost:8081/realms/stoa/protocol/openid-connect/token \
+            -d grant_type=password -d client_id=stoa-portal \
+            -d username=admin -d password=admin \
+            | python3 -c 'import sys, json; print(json.load(sys.stdin)["access_token"])')"
+          test -n "${token}"
+          echo "Keycloak token for admin obtained (client stoa-portal)"
+
+          expect 200 http://localhost:8080/v1/portal/apis -H "Authorization: Bearer ${token}"
+          expect 401 http://localhost:8080/v1/portal/apis
+
+          expect 200 http://localhost:8082/health
+          expect 200 http://localhost:8082/mcp
+
+          expect 200 http://localhost:3000/
+          expect 200 http://localhost:3000/api/health
+          expect 200 http://localhost:3000/api/v1/portal/apis -H "Authorization: Bearer ${token}"
+
+          echo "Gateway catalog discovery:"
+          docker compose logs stoa-gateway 2>&1 | grep -E 'catalog tools registered|catalog discovery failed' || true
+
+      - name: Show stack state on failure
+        if: failure()
+        run: |
+          docker compose ps -a || true
+          docker compose logs --tail=80 || true
+
+      - name: Tear down
+        if: always()
+        run: docker compose down -v || true
