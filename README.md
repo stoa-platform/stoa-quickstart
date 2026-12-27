@@ -1,5 +1,10 @@
 # STOA Platform - Quick Start
 
+<p align="center">
+  <img src="docs/assets/quickstart-demo.gif" alt="Terminal recording: docker compose up -d starts the STOA quickstart stack, docker compose ps lists the services healthy, then the control plane /health returns healthy, the gateway /health returns OK, and the portal returns HTTP 200" width="900"><br>
+  <sub>A real run of <code>docker compose up -d</code>, <code>docker compose ps</code> and the health checks of the control plane, the gateway and the portal, recorded in December 2026 with startup waits shortened. Recorded in an isolated Compose project, with the control plane published on host port 28080 because 8080 was already in use.</sub>
+</p>
+
 > **Get STOA running in under 5 minutes** 🚀
 
 STOA — **Sovereign iPaaS — API & integration platform** — lets you define APIs once and expose them everywhere (REST, MCP, GraphQL, gRPC).
